@@ -2,7 +2,7 @@ import { lazy, Suspense, useState } from 'react';
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { LayoutDashboard, Map, Building2, Layers, Monitor, Wrench, Network, Cog, Bell, ScrollText, Server, Users, KeyRound, ShieldCheck, LogOut, Menu, X, Cpu } from 'lucide-react';
 import { useAuth } from './auth';
-import { can, ROLE_LABEL } from './lib';
+import { can, canAdmin, ROLE_LABEL } from './lib';
 import { Spinner } from './components/ui';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
@@ -24,16 +24,16 @@ const NAV = [
   ['/', 'Dashboard', LayoutDashboard, 'user'], ['/floor-plan', 'Floor Plan', Map, 'user'], ['/departments', 'Departments', Building2, 'user'],
   ['/department-floorplan', 'Department Floorplan', Layers, 'user'], ['/devices', 'Devices', Monitor, 'user'], ['/maintenance', 'Maintenance', Wrench, 'user'],
   ['/network', 'Network', Network, 'user'], ['/operations', 'Operations', Cog, 'it_staff'], ['/notifications', 'Notifications', Bell, 'it_staff'],
-  ['/logs', 'Logs', ScrollText, 'it_staff'], ['/computer-services', 'Computer Services', Server, 'it_staff'], ['/users', 'User Management', Users, 'administrator'],
-  ['/login-control', 'Login Control', KeyRound, 'administrator'], ['/admin', 'Admin Dashboard', ShieldCheck, 'administrator'],
+  ['/logs', 'Logs', ScrollText, 'it_staff'], ['/computer-services', 'Computer Services', Server, 'it_staff'], ['/users', 'User Management', Users, 'admin'],
+  ['/login-control', 'Login Control', KeyRound, 'admin'], ['/admin', 'Admin Dashboard', ShieldCheck, 'admin'],
 ];
-function Guard({ min, children }) { const { user } = useAuth(); return can(user, min) ? children : <div className="card p-8 text-center text-slate-400">You do not have permission to view this page.</div>; }
+function Guard({ min, children }) { const { user } = useAuth(); return (min === 'admin' ? canAdmin(user) : can(user, min)) ? children : <div className="card p-8 text-center text-slate-400">You do not have permission to view this page.</div>; }
 
 export default function App() {
   const { user, loading, logout, sys } = useAuth(); const [open, setOpen] = useState(false); const loc = useLocation();
   if (loading) return <Spinner label="Starting…" />;
   if (!user) return <Login />;
-  const items = NAV.filter(([, , , min]) => can(user, min));
+  const items = NAV.filter(([, , , min]) => (min === 'admin' ? canAdmin(user) : can(user, min)));
   const SideNav = (
     <nav className="flex-1 overflow-y-auto py-2 space-y-0.5">
       {items.map(([to, label, Icon]) => (
@@ -55,8 +55,8 @@ export default function App() {
               <Route path="/network" element={<NetworkPage />} />
               <Route path="/operations" element={<Guard min="it_staff"><Operations /></Guard>} /><Route path="/notifications" element={<Guard min="it_staff"><Notifications /></Guard>} />
               <Route path="/logs" element={<Guard min="it_staff"><Logs /></Guard>} /><Route path="/computer-services" element={<Guard min="it_staff"><ComputerServices /></Guard>} />
-              <Route path="/users" element={<Guard min="administrator"><UserManagement /></Guard>} /><Route path="/login-control" element={<Guard min="administrator"><LoginControl /></Guard>} />
-              <Route path="/admin" element={<Guard min="administrator"><Admin /></Guard>} /><Route path="*" element={<Navigate to="/" />} />
+              <Route path="/users" element={<Guard min="admin"><UserManagement /></Guard>} /><Route path="/login-control" element={<Guard min="admin"><LoginControl /></Guard>} />
+              <Route path="/admin" element={<Guard min="admin"><Admin /></Guard>} /><Route path="*" element={<Navigate to="/" />} />
             </Routes>
           </Suspense>
         </main>

@@ -1,7 +1,7 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { query, getPool } = require('./_lib/db');
-const { LEVEL, sign, requireAuth, requireRole, audit } = require('./_lib/auth');
+const { LEVEL, sign, requireAuth, requireRole, requireAdminAccess, hasAdminAccess, audit } = require('./_lib/auth');
 const { R } = require('./_lib/resources');
 
 const app = express();
@@ -83,7 +83,45 @@ api.post('/auth/login', wrap(async (req, res) => {
   }
   await query('update users set failed_logins=0, locked_until=null, last_login=now() where id=$1', [u.id]);
   req.user = u; await audit(req, 'login', 'auth', u.id);
-  res.json({ token: sign(u), user: { id: u.id, username: u.username, full_name: u.full_name, role: u.role, department_id: u.department_id } });
+  res.json({ token: sign(u), user: await publicUser(u) });
+}));
+const publicUser = async (u) => ({ id: u.id, username: u.username, full_name: u.full_name, email: u.email, role: u.role, department_id: u.department_id, admin_access: await hasAdminAccess(u.email) });
+
+// ---------- Google sign-in ----------
+// The browser sends the Google ID token ("credential"); we verify it with Google and match the verified e-mail to a user.
+async function verifyGoogle(credential) {
+  const cid = process.env.GOOGLE_CLIENT_ID;
+  if (!cid) throw new HttpError(503, 'Google sign-in is not configured (GOOGLE_CLIENT_ID missing)');
+  if (!credential || typeof credential !== 'string' || credential.length > 4096) throw new HttpError(400, 'Missing Google credential');
+  let p;
+  try {
+    const r = await fetch((process.env.GOOGLE_TOKENINFO_URL || 'https://oauth2.googleapis.com/tokeninfo') + '?id_token=' + encodeURIComponent(credential));
+    p = r.ok ? await r.json() : null;
+  } catch (e) { throw new HttpError(502, 'Could not reach Google to verify the sign-in'); }
+  const okIss = p && ['accounts.google.com', 'https://accounts.google.com'].includes(p.iss);
+  if (!p || p.aud !== cid || !okIss || String(p.email_verified) !== 'true' || !p.email || Number(p.exp) * 1000 < Date.now())
+    throw new HttpError(401, 'Google sign-in failed');
+  return p;
+}
+api.post('/auth/google', wrap(async (req, res) => {
+  const g = await verifyGoogle(req.body?.credential);
+  const email = String(g.email).toLowerCase();
+  let { rows } = await query('select * from users where lower(email)=$1 order by active desc, id limit 1', [email]);
+  let u = rows[0];
+  if (!u) {
+    const { rows: al } = await query('select is_primary from admin_emails where lower(email)=$1', [email]);
+    if (!al[0]) { await audit(req, 'login_failed', 'auth', null, { reason: 'google account not registered', email }); throw new HttpError(403, 'This Google account is not registered. Ask an administrator to add your e-mail.'); }
+    // Allow-listed e-mail with no account yet: create it (primary e-mail = Super Admin, others = Administrator).
+    let base = email.split('@')[0].replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 30) || 'admin', name = base;
+    for (let i = 2; (await query('select 1 from users where lower(username)=lower($1)', [name])).rows.length; i++) name = base + i;
+    const pw = await bcrypt.hash(require('crypto').randomBytes(24).toString('hex'), 10);
+    u = (await query("insert into users(username, full_name, email, password_hash, role) values ($1,$2,$3,$4,$5) returning *", [name, String(g.name || email).slice(0, 100), email, pw, al[0].is_primary ? 'super_admin' : 'administrator'])).rows[0];
+    req.user = u; await audit(req, 'create', 'users', u.id, { username: name, via: 'google', role: u.role });
+  }
+  if (!u.active) { await audit(req, 'login_blocked', 'auth', u.id, { reason: 'inactive', via: 'google' }); throw new HttpError(403, 'Account is deactivated'); }
+  await query('update users set failed_logins=0, locked_until=null, last_login=now() where id=$1', [u.id]);
+  req.user = u; await audit(req, 'login', 'auth', u.id, { via: 'google' });
+  res.json({ token: sign(u), user: await publicUser(u) });
 }));
 api.get('/auth/me', requireAuth, (req, res) => res.json({ user: req.user }));
 api.post('/auth/logout', requireAuth, wrap(async (req, res) => { await audit(req, 'logout', 'auth', req.user.id); res.json({ ok: true }); }));
@@ -99,7 +137,7 @@ api.post('/auth/change-password', requireAuth, wrap(async (req, res) => {
 // public settings (system name / logo) so the login page can brand itself
 api.get('/public-settings', wrap(async (req, res) => {
   const { rows } = await query("select key, value from settings where key in ('system')");
-  res.json(Object.fromEntries(rows.map((r) => [r.key, r.value])));
+  res.json({ ...Object.fromEntries(rows.map((r) => [r.key, r.value])), googleClientId: process.env.GOOGLE_CLIENT_ID || null });
 }));
 
 // ---------- agent (on-site monitor) ----------
@@ -299,14 +337,14 @@ api.post('/notifications-actions/delete-read', requireRole('administrator'), wra
 const USER_COLS = 'id, username, full_name, email, role, department_id, active, failed_logins, locked_until, last_login, created_at';
 const ROLES = ['super_admin', 'administrator', 'it_staff', 'dept_manager', 'user'];
 const canManage = (actor, targetRole) => actor.role === 'super_admin' || LEVEL[targetRole] < LEVEL[actor.role];
-api.get('/users', requireRole('administrator'), wrap(async (req, res) => {
+api.get('/users', requireAdminAccess(), wrap(async (req, res) => {
   const { rows } = await query(`select ${USER_COLS.split(', ').map((c) => 'u.' + c).join(', ')}, d.name as department_name from users u left join departments d on d.id=u.department_id order by u.username`);
   res.json({ rows, total: rows.length });
 }));
 api.get('/users/lookup', requireRole('it_staff'), wrap(async (req, res) => {
   const { rows } = await query("select id, full_name, role from users where active order by full_name"); res.json({ rows });
 }));
-api.post('/users', requireRole('administrator'), wrap(async (req, res) => {
+api.post('/users', requireAdminAccess(), wrap(async (req, res) => {
   const b = req.body || {};
   if (!b.username || !/^[a-zA-Z0-9._-]{3,40}$/.test(b.username)) throw new HttpError(400, 'Username must be 3-40 letters, digits, . _ -');
   if (!b.full_name) throw new HttpError(400, 'Full name is required');
@@ -319,7 +357,7 @@ api.post('/users', requireRole('administrator'), wrap(async (req, res) => {
     await audit(req, 'create', 'users', rows[0].id, { username: b.username, role: b.role }); res.status(201).json(rows[0]);
   } catch (e) { throw pgError(e); }
 }));
-api.put('/users/:id(\\d+)', requireRole('administrator'), wrap(async (req, res) => {
+api.put('/users/:id(\\d+)', requireAdminAccess(), wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10), b = req.body || {};
   const { rows: cur } = await query('select * from users where id=$1', [id]);
   if (!cur[0]) throw new HttpError(404, 'Not found');
@@ -340,7 +378,7 @@ api.put('/users/:id(\\d+)', requireRole('administrator'), wrap(async (req, res) 
     await audit(req, 'update', 'users', id, { changes }); res.json(rows[0]);
   } catch (e) { throw pgError(e); }
 }));
-api.post('/users/:id(\\d+)/reset-password', requireRole('administrator'), wrap(async (req, res) => {
+api.post('/users/:id(\\d+)/reset-password', requireAdminAccess(), wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);
   const { rows } = await query('select role from users where id=$1', [id]);
   if (!rows[0]) throw new HttpError(404, 'Not found');
@@ -350,10 +388,10 @@ api.post('/users/:id(\\d+)/reset-password', requireRole('administrator'), wrap(a
   await query('update users set password_hash=$1, failed_logins=0, locked_until=null where id=$2', [await bcrypt.hash(String(pw), 10), id]);
   await audit(req, 'password_reset', 'users', id); res.json({ ok: true });
 }));
-api.post('/users/:id(\\d+)/unlock', requireRole('administrator'), wrap(async (req, res) => {
+api.post('/users/:id(\\d+)/unlock', requireAdminAccess(), wrap(async (req, res) => {
   await query('update users set failed_logins=0, locked_until=null where id=$1', [req.params.id]); await audit(req, 'unlock', 'users', req.params.id); res.json({ ok: true });
 }));
-api.delete('/users/:id(\\d+)', requireRole('administrator'), wrap(async (req, res) => {
+api.delete('/users/:id(\\d+)', requireAdminAccess(), wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);
   if (id === req.user.id) throw new HttpError(400, 'You cannot delete yourself');
   const { rows } = await query('select role, username from users where id=$1', [id]);
@@ -362,7 +400,7 @@ api.delete('/users/:id(\\d+)', requireRole('administrator'), wrap(async (req, re
   try { await query('delete from users where id=$1', [id]); } catch (e) { throw pgError(e); }
   await audit(req, 'delete', 'users', id, { username: rows[0].username }); res.json({ ok: true });
 }));
-api.get('/login-control', requireRole('administrator'), wrap(async (req, res) => {
+api.get('/login-control', requireAdminAccess(), wrap(async (req, res) => {
   const [users, events] = await Promise.all([
     query(`select ${USER_COLS} from users order by last_login desc nulls last`),
     query("select * from logs where action in ('login','logout','login_failed','login_blocked','unlock','password_reset','password_change') order by created_at desc limit 200"),
@@ -436,7 +474,7 @@ api.get('/files/:id(\\d+)', wrap(async (req, res) => {
 api.get('/settings', wrap(async (req, res) => {
   const { rows } = await query('select key, value from settings'); res.json(Object.fromEntries(rows.map((r) => [r.key, r.value])));
 }));
-api.put('/settings/:key', requireRole('administrator'), wrap(async (req, res) => {
+api.put('/settings/:key', requireAdminAccess(), wrap(async (req, res) => {
   const key = req.params.key;
   if (!/^[a-z_]{2,40}$/.test(key)) throw new HttpError(400, 'Invalid key');
   if (JSON.stringify(req.body?.value ?? null).length > 600000) throw new HttpError(413, 'Value too large');
@@ -466,15 +504,40 @@ api.post('/operations/broadcast', requireRole('administrator'), wrap(async (req,
   await audit(req, 'broadcast', 'notifications', null, { title }); res.json({ ok: true });
 }));
 
+// ---------- Admin Dashboard access list (super admin) ----------
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+api.get('/admin/access-emails', requireAdminAccess('super_admin'), wrap(async (req, res) => {
+  const { rows } = await query(`select a.id, a.email, a.is_primary, a.created_by, a.created_at, u.username, u.role, u.active
+    from admin_emails a left join users u on lower(u.email)=lower(a.email) order by a.is_primary desc, a.created_at`);
+  res.json({ rows });
+}));
+api.post('/admin/access-emails', requireAdminAccess('super_admin'), wrap(async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  if (!EMAIL_RE.test(email) || email.length > 200) throw new HttpError(400, 'Enter a valid e-mail address');
+  try {
+    const { rows } = await query('insert into admin_emails(email, created_by) values ($1,$2) returning id, email, is_primary, created_at', [email, req.user.username]);
+    await audit(req, 'create', 'admin_emails', rows[0].id, { email }); res.status(201).json(rows[0]);
+  } catch (e) { throw pgError(e); }
+}));
+api.delete('/admin/access-emails/:id(\\d+)', requireAdminAccess('super_admin'), wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const { rows } = await query('select * from admin_emails where id=$1', [id]);
+  if (!rows[0]) throw new HttpError(404, 'Not found');
+  if (rows[0].is_primary) throw new HttpError(400, 'The primary admin e-mail cannot be removed');
+  if (rows[0].email.toLowerCase() === String(req.user.email || '').toLowerCase()) throw new HttpError(400, 'You cannot remove your own access');
+  await query('delete from admin_emails where id=$1', [id]);
+  await audit(req, 'delete', 'admin_emails', id, { email: rows[0].email }); res.json({ ok: true });
+}));
+
 // ---------- backup / restore (super admin) ----------
 const BACKUP_TABLES = ['buildings', 'users', 'departments', 'employees', 'devices', 'maintenance', 'notifications', 'network_records', 'services', 'settings'];
-api.get('/admin/backup', requireRole('super_admin'), wrap(async (req, res) => {
+api.get('/admin/backup', requireAdminAccess('super_admin'), wrap(async (req, res) => {
   const out = { version: 1, created_at: new Date().toISOString(), tables: {} };
   for (const t of BACKUP_TABLES) out.tables[t] = (await query(`select * from ${t}`)).rows;
   await audit(req, 'backup', 'system', null, { counts: Object.fromEntries(BACKUP_TABLES.map((t) => [t, out.tables[t].length])) });
   res.set({ 'Content-Disposition': `attachment; filename="itcs-backup-${new Date().toISOString().slice(0, 10)}.json"` }).json(out);
 }));
-api.post('/admin/restore', requireRole('super_admin'), wrap(async (req, res) => {
+api.post('/admin/restore', requireAdminAccess('super_admin'), wrap(async (req, res) => {
   const b = req.body;
   if (!b?.tables || b.version !== 1) throw new HttpError(400, 'Invalid backup file');
   if (!(b.tables.users || []).some((u) => u.role === 'super_admin' && u.active)) throw new HttpError(400, 'Backup must contain an active super admin');

@@ -14,6 +14,11 @@ async function main() {
     await query("insert into users(username, full_name, role, password_hash, email) values ($1,'Super Administrator','super_admin',$2,null)", [username, await bcrypt.hash(password, 10)]);
     console.log(`Super Admin created: ${username}`);
   } else console.log('Super Admin already exists - left unchanged.');
+  // Admin Dashboard allow-list: the primary e-mail owns the Super Admin account and can add more e-mails in the app.
+  const primary = (process.env.ADMIN_EMAIL || 'Seangheng2006@gmail.com').trim();
+  await query('insert into admin_emails(email, is_primary) select $1, true where not exists (select 1 from admin_emails where lower(email)=lower($1))', [primary]);
+  await query('update users set email=$1 where username=$2 and email is null', [primary, username]);
+  console.log(`Admin Dashboard access: ${primary}`);
   await query(`insert into settings(key, value) values
     ('system', $1), ('dashboard', $2), ('preferences', $3), ('categories', $4)
     on conflict (key) do nothing`, [

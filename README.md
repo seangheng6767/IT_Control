@@ -71,3 +71,16 @@ All routes are under `/api`, JSON, `Authorization: Bearer <token>`.
 - Dates are stored as UTC and displayed in Asia/Phnom_Penh (UTC+7).
 - Uploaded maintenance documents are stored in Postgres (≤3 MB each, Vercel body limit); backups exclude file contents.
 - Barcode label printing and Telegram *commands* seen in the reference videos are not implemented; Telegram *alerts* are.
+
+## Google sign-in and Admin Dashboard access
+
+* Only e-mails on the allow-list can open **Admin Dashboard, User Management and Login Control**. `Seangheng2006@gmail.com` is the primary entry (set by `setup-db` / the SQL files) and cannot be removed.
+* The primary admin adds more e-mails in **Admin Dashboard > Admin access**. When one of those people first signs in with Google, an Administrator account is created for them automatically.
+* Other users can sign in with Google only if a user account already has their e-mail; they never get admin pages.
+* Existing database? Run `upgrade-existing-db.sql` (SQL Editor) or `npm run setup-db` once.
+
+### Create the Google Client ID (free, ~5 minutes)
+1. https://console.cloud.google.com > create/select a project > **APIs & Services > OAuth consent screen** (External, fill app name + your e-mail, Publish app).
+2. **Credentials > Create credentials > OAuth client ID > Web application**.
+3. **Authorized JavaScript origins**: add `https://YOUR-APP.vercel.app` (and `http://localhost:5173` for local dev). No redirect URI is needed.
+4. Copy the Client ID into `GOOGLE_CLIENT_ID` (local `.env` and Vercel > Settings > Environment Variables), then redeploy.

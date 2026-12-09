@@ -16,7 +16,8 @@ async function requireAuth(req, res, next) {
     if (!token) return res.status(401).json({ error: 'Authentication required' });
     const payload = jwt.verify(token, secret());
     const { rows } = await query(
-      'select id, username, full_name, email, role, department_id, active from users where id=$1', [payload.id]);
+      `select id, username, full_name, email, role, department_id, active,
+         exists(select 1 from admin_emails a where lower(a.email)=lower(users.email)) as admin_access from users where id=$1`, [payload.id]);
     const u = rows[0];
     if (!u || !u.active) return res.status(401).json({ error: 'Account disabled or not found' });
     req.user = u;
@@ -29,6 +30,13 @@ const requireRole = (min) => (req, res, next) => {
   if (!req.user || LEVEL[req.user.role] < LEVEL[min]) return res.status(403).json({ error: 'Insufficient permissions' });
   next();
 };
+// Admin Dashboard area: needs the role AND an e-mail on the allow-list (admin_emails).
+const requireAdminAccess = (min = 'administrator') => (req, res, next) => {
+  if (!req.user || LEVEL[req.user.role] < LEVEL[min] || !req.user.admin_access)
+    return res.status(403).json({ error: 'Admin Dashboard access is limited to approved e-mail addresses' });
+  next();
+};
+const hasAdminAccess = async (email) => !!email && (await query('select 1 from admin_emails where lower(email)=lower($1)', [email])).rows.length > 0;
 async function audit(req, action, entity, entityId, details) {
   try {
     await query('insert into logs(user_id, username, action, entity, entity_id, details, ip) values ($1,$2,$3,$4,$5,$6,$7)', [
@@ -38,4 +46,4 @@ async function audit(req, action, entity, entityId, details) {
     ]);
   } catch (e) { console.error('audit failed', e.message); }
 }
-module.exports = { LEVEL, sign, requireAuth, requireRole, audit };
+module.exports = { LEVEL, sign, requireAuth, requireRole, requireAdminAccess, hasAdminAccess, audit };

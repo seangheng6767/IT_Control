@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Building2, Database, Download, FileClock, LayoutDashboard, Network, Settings, Upload, Users, Wrench, Monitor, Map } from 'lucide-react';
+import { Building2, Database, Download, FileClock, LayoutDashboard, Network, Settings, ShieldCheck, Trash2, Plus, Upload, Users, Wrench, Monitor, Map } from 'lucide-react';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { Badge, Empty, FormModal, PageHeader, Spinner, useDebounced, useLoad, useUI } from '../components/ui';
@@ -8,17 +8,18 @@ import { CATS, catLabel, fmtDate, fmtDateTime, can } from '../lib';
 
 const CARDS = [['departments', 'Departments'], ['devices', 'Registered devices'], ['online', 'Online'], ['offline', 'Offline'], ['network', 'Network status'], ['maintenance', 'Active maintenance'], ['notifications', 'Unresolved alerts']];
 const SECTIONS = [['charts', 'Charts'], ['networkActivity', 'Recent network activities'], ['deviceActivity', 'Recent device activities'], ['departmentStatus', 'Department status']];
-const TABS = [['overview', 'Overview', LayoutDashboard], ['dashboard', 'Dashboard settings', LayoutDashboard], ['system', 'System settings', Settings], ['dates', 'Date & time corrections', FileClock], ['backup', 'Backup & restore', Database]];
+const TABS = [['overview', 'Overview', LayoutDashboard], ['dashboard', 'Dashboard settings', LayoutDashboard], ['system', 'System settings', Settings], ['dates', 'Date & time corrections', FileClock], ['backup', 'Backup & restore', Database], ['access', 'Admin access', ShieldCheck]];
 
 export default function Admin() {
   const { user, settings, refreshSettings } = useAuth(); const { toast, confirm } = useUI(); const [tab, setTab] = useState('overview');
   return (
     <div><PageHeader title="Admin Dashboard" subtitle="Full control over data, settings and users — no code editing required" />
-      <div className="flex gap-1 mb-4 flex-wrap">{TABS.filter(([k]) => k !== 'backup' || can(user, 'super_admin')).map(([k, l, I]) => <button key={k} onClick={() => setTab(k)} className={`btn ${tab === k ? 'btn-primary' : ''}`}><I size={15} />{l}</button>)}</div>
+      <div className="flex gap-1 mb-4 flex-wrap">{TABS.filter(([k]) => (k !== 'backup' && k !== 'access') || can(user, 'super_admin')).map(([k, l, I]) => <button key={k} onClick={() => setTab(k)} className={`btn ${tab === k ? 'btn-primary' : ''}`}><I size={15} />{l}</button>)}</div>
       {tab === 'overview' && <Overview />}
       {tab === 'dashboard' && <DashboardSettings settings={settings} refresh={refreshSettings} toast={toast} />}
       {tab === 'system' && <SystemSettings settings={settings} refresh={refreshSettings} toast={toast} />}
       {tab === 'dates' && <DateCorrections toast={toast} />}
+      {tab === 'access' && <AccessEmails toast={toast} confirm={confirm} />}
       {tab === 'backup' && <Backup toast={toast} confirm={confirm} />}
     </div>);
 }
@@ -68,4 +69,20 @@ function Backup({ toast, confirm }) {
   };
   return <div className="card p-5 max-w-2xl space-y-4"><div><h3 className="font-semibold">Backup</h3><p className="text-sm text-slate-400 mb-2">Downloads a JSON file with all core data (including password hashes — store it securely). Uploaded files are not included.</p><button className="btn btn-primary" onClick={() => api.download('/admin/backup', {}, `itcs-backup-${new Date().toISOString().slice(0, 10)}.json`).catch((e) => toast(e.message, 'error'))}><Download size={15} />Download backup</button></div>
     <div><h3 className="font-semibold">Restore</h3><p className="text-sm text-slate-400 mb-2">Replaces the current data with a backup file created by this system.</p><input ref={ref} type="file" accept="application/json" className="hidden" onChange={(e) => restore(e.target.files[0])} /><button className="btn" disabled={busy} onClick={() => ref.current.click()}><Upload size={15} />Choose backup file…</button></div></div>;
+}
+
+function AccessEmails({ toast, confirm }) {
+  const { loading, data, error, reload } = useLoad(() => api.get('/admin/access-emails'), []); const [email, setEmail] = useState('');
+  const add = async (e) => { e.preventDefault(); try { await api.post('/admin/access-emails', { email }); setEmail(''); toast('E-mail added'); reload(); } catch (er) { toast(er.message, 'error'); } };
+  const del = async (r) => { if (!(await confirm(`Remove ${r.email}? They will lose Admin Dashboard access.`))) return; try { await api.del('/admin/access-emails/' + r.id); toast('Removed'); reload(); } catch (er) { toast(er.message, 'error'); } };
+  return (
+    <div className="card p-5 max-w-3xl space-y-4">
+      <div><h3 className="font-semibold">Who can open the Admin Dashboard</h3><p className="text-sm text-slate-400">Only these e-mail addresses can use the Admin Dashboard, User Management and Login Control. They can sign in with Google (an Administrator account is created on first sign-in) or with a username if an account already has that e-mail.</p></div>
+      <form onSubmit={add} className="flex gap-2"><input type="email" className="input flex-1" placeholder="name@gmail.com" value={email} onChange={(e) => setEmail(e.target.value)} required /><button className="btn btn-primary"><Plus size={15} />Add e-mail</button></form>
+      {loading && !data ? <Spinner /> : error ? <p className="text-red-400 text-sm">{error.message || String(error)}</p> : (
+        <div className="divide-y divide-navy-500/30">{data.rows.map((r) => (
+          <div key={r.id} className="flex items-center gap-3 py-2 text-sm"><div className="flex-1 min-w-0"><div className="truncate">{r.email} {r.is_primary && <span className="badge ml-1">primary</span>}</div>
+            <div className="text-xs text-slate-400">{r.username ? `Account: ${r.username} (${r.role})${r.active ? '' : ' - deactivated'}` : 'No account yet - created on first Google sign-in'}</div></div>
+            {!r.is_primary && <button className="btn !py-0.5" onClick={() => del(r)} aria-label="Remove"><Trash2 size={14} /></button>}</div>))}</div>)}
+    </div>);
 }

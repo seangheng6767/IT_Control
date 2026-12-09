@@ -10,6 +10,7 @@ export function AuthProvider({ children }) {
   useEffect(() => { api.get('/public-settings').then(setPub).catch(() => {}); }, []);
   useEffect(() => { if (!getToken()) return; api.get('/auth/me').then((d) => { setUser(d.user); return refreshSettings(); }).catch(() => setToken(null)).finally(() => setLoading(false)); }, [refreshSettings]);
   const login = async (username, password) => { const d = await api.post('/auth/login', { username, password }); setToken(d.token); setUser(d.user); await refreshSettings(); };
+  const loginGoogle = async (credential) => { const d = await api.post('/auth/google', { credential }); setToken(d.token); setUser(d.user); await refreshSettings(); };
   const sys = (user ? settings.system : pub.system) || {};
-  return <A.Provider value={{ user, loading, login, logout, settings, refreshSettings, sys }}>{children}</A.Provider>;
+  return <A.Provider value={{ user, loading, login, loginGoogle, googleClientId: pub.googleClientId, logout, settings, refreshSettings, sys }}>{children}</A.Provider>;
 }

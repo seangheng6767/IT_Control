@@ -164,3 +164,13 @@ create table if not exists settings (
 
 alter table devices drop constraint if exists devices_uplink_fk;
 alter table devices add constraint devices_uplink_fk foreign key (uplink_id) references devices(id) on delete set null;
+
+-- Emails allowed to open the Admin Dashboard (also the only ones that may sign in with Google without a pre-made account)
+create table if not exists admin_emails (
+  id serial primary key,
+  email text not null,
+  is_primary boolean not null default false,
+  created_by text,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists admin_emails_email_uq on admin_emails (lower(email));

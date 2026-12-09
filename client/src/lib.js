@@ -7,6 +7,7 @@ export const toLocalInput = (v) => { if (!v) return ''; const d = new Date(new D
 export const fromLocalInput = (s) => (s ? new Date(new Date(s + ':00Z').getTime() - 7 * 3600000).toISOString() : null);
 export const ROLE_LABEL = { super_admin: 'Super Admin', administrator: 'Administrator', it_staff: 'IT Staff', dept_manager: 'Department Manager', user: 'Normal User' };
 export const LEVEL = { user: 1, dept_manager: 2, it_staff: 3, administrator: 4, super_admin: 5 };
+export const canAdmin = (user) => !!user && LEVEL[user.role] >= LEVEL.administrator && !!user.admin_access;
 export const can = (user, min) => !!user && LEVEL[user.role] >= LEVEL[min];
 export const CATS = ['desktop', 'laptop', 'printer', 'server', 'router', 'switch', 'access_point', 'cctv', 'other'];
 export const catLabel = (c) => (c || '').replace('_', ' ').replace(/^\w/, (x) => x.toUpperCase());
